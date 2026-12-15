@@ -32,8 +32,9 @@ export default function DiscordSignIn() {
     if (!isLoaded || !signIn) return;
     if (attempted.current) return;
 
-    const params = new URLSearchParams(window.location.search);
-    const token = params.get("token");
+    const fragment = new URLSearchParams(window.location.hash.slice(1));
+    const legacy = new URLSearchParams(window.location.search);
+    const token = fragment.get("token") ?? legacy.get("token");
 
     if (!token) {
       setLocation("/");
@@ -55,13 +56,9 @@ export default function DiscordSignIn() {
         } else {
           setError("Sign-in could not be completed. Please try again.");
         }
-      } catch (err: any) {
-        console.error("Token sign-in error:", err);
-        const msg =
-          err?.errors?.[0]?.longMessage ??
-          err?.errors?.[0]?.message ??
-          "Sign-in failed. Please try again.";
-        setError(msg);
+      } catch {
+        // Provider errors may include the one-time sign-in ticket.
+        setError("Sign-in failed. Please try again.");
       }
     })();
   }, [isLoaded, isSignedIn, signIn, setActive, setLocation]);
