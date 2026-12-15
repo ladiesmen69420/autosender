@@ -1,10 +1,11 @@
-import express, { type Express, type Request } from "express";
+import express, { type Express, type ErrorRequestHandler } from "express";
 import cors from "cors";
 import pinoHttp from "pino-http";
 import { clerkMiddleware } from "@clerk/express";
 import { CLERK_PROXY_PATH, clerkProxyMiddleware } from "./middlewares/clerkProxyMiddleware";
 import router from "./routes";
 import { logger } from "./lib/logger";
+import { configuredCorsOrigins, isAllowedCorsOrigin, safeErrorCode } from "./lib/security";
 
 const app: Express = express();
 
@@ -30,41 +31,17 @@ app.use(
 
 app.use(CLERK_PROXY_PATH, clerkProxyMiddleware());
 
-const configuredOrigins = new Set([
-  ...(process.env.CORS_ALLOWED_ORIGINS ?? "").split(","),
-  process.env.APP_ORIGIN ?? "",
-  process.env.REPLIT_DEV_DOMAIN ? `https://${process.env.REPLIT_DEV_DOMAIN}` : "",
-  ...(process.env.NODE_ENV !== "production" ? ["http://localhost:5173", "http://127.0.0.1:5173"] : []),
-].map((origin) => origin.trim()).filter(Boolean));
-
-function getRequestOrigin(req: Request): string | null {
-  const host = (req.get("x-forwarded-host") ?? req.get("host") ?? "").split(",")[0].trim();
-  const protocol = (req.get("x-forwarded-proto") ?? req.protocol ?? "https")
-    .split(",")[0]
-    .trim()
-    .replace(/:$/, "");
-  if (!host || (protocol !== "http" && protocol !== "https")) return null;
-
-  try {
-    return new URL(`${protocol}://${host}`).origin;
-  } catch {
-    return null;
-  }
-}
+const configuredOrigins = configuredCorsOrigins(process.env);
 
 app.use((req, res, next) => {
-  const requestOrigin = getRequestOrigin(req);
   cors({
     credentials: true,
     origin: (origin, callback) => {
-      if (!origin || configuredOrigins.has(origin) || origin === requestOrigin) {
+      if (isAllowedCorsOrigin(origin, configuredOrigins)) {
         callback(null, true);
         return;
       }
-
-      // A disallowed browser origin should fail its CORS check, not turn into
-      // an application 500. Sensitive API routes still enforce Clerk auth.
-      req.log.warn({ origin, method: req.method, path: req.path }, "CORS origin rejected");
+      req.log.warn({ method: req.method, path: req.path }, "CORS origin rejected");
       callback(null, false);
     },
   })(req, res, next);
@@ -74,6 +51,28 @@ app.use(express.urlencoded({ extended: true }));
 
 app.use(clerkMiddleware());
 
-app.use("/api", router);
+app.use("/api", (_req, res, next) => {
+  res.setHeader("Cache-Control", "no-store");
+  next();
+}, router);
+
+app.use("/api", (_req, res) => {
+  res.status(404).json({ error: "API route not found" });
+});
+
+const apiErrorHandler: ErrorRequestHandler = (err, req, res, next) => {
+  if (res.headersSent) { next(err); return; }
+  const status = typeof err?.status === "number" && Number.isInteger(err.status) &&
+    err.status >= 400 && err.status < 500 ? err.status : 500;
+  req.log.error({ status, code: safeErrorCode(err) }, "API request failed");
+  res.setHeader("Cache-Control", "no-store");
+  res.status(status).json({
+    error: status === 400 ? "Invalid request" :
+      status === 413 ? "Request body too large" :
+      status === 415 ? "Unsupported media type" :
+      status < 500 ? "Request rejected" : "Internal server error",
+  });
+};
+app.use(apiErrorHandler);
 
 export default app;

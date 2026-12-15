@@ -4,6 +4,7 @@ import { eq, and, gte, desc } from "drizzle-orm";
 import { startCampaignSchedule, startIndependentSchedule, stopCampaignSchedule, getNextSendAt, doSend } from "../scheduler";
 import { pickStableUA } from "../lib/discord-headers";
 import { getUserId, requireUser } from "../lib/auth";
+import { safeErrorCode } from "../lib/security";
 
 const router = Router();
 router.use(requireUser);
@@ -187,8 +188,26 @@ router.post("/", async (req, res) => {
 
     res.status(201).json(serializeCampaign(row, 0));
   } catch (err) {
-    req.log.error({ campaignName: name, err }, "Failed to insert campaign");
-    res.status(500).json({ error: "Failed to create campaign", details: "A database error occurred. Please try again." });
+    const dbCode = safeErrorCode(err);
+    req.log.error({ code: dbCode }, "Failed to insert campaign");
+    if (dbCode === "42P01" || dbCode === "42703") {
+      res.status(503).json({
+        error: "Campaign database schema is not ready",
+        details: "Campaign tables or columns are missing. Verify DATABASE_URL and run pnpm --filter @workspace/db run push on the correct database.",
+      });
+      return;
+    }
+    if (dbCode === "ECONNREFUSED" || dbCode === "ENOTFOUND" || dbCode === "ETIMEDOUT") {
+      res.status(503).json({
+        error: "Campaign database is unavailable",
+        details: "Cannot connect to the database. Verify DATABASE_URL and database service status.",
+      });
+      return;
+    }
+    res.status(500).json({
+      error: "Failed to create campaign",
+      details: "A database error occurred. Check API server logs for details.",
+    });
   }
 });
 
@@ -270,7 +289,7 @@ router.put("/:id", async (req, res) => {
     const sentToday = await getSentToday(id);
     res.json(serializeCampaign(row, sentToday));
   } catch (err) {
-    req.log.error({ campaignId: id, err }, "Failed to update campaign");
+    req.log.error({ campaignId: id, code: safeErrorCode(err) }, "Failed to update campaign");
     res.status(500).json({ error: "Failed to update campaign", details: "A database error occurred. Please try again." });
   }
 });
@@ -323,7 +342,7 @@ router.post("/:id/duplicate", async (req, res) => {
 
     res.status(201).json(serializeCampaign(row, 0));
   } catch (err) {
-    req.log.error({ campaignId: id, err }, "Failed to duplicate campaign");
+    req.log.error({ campaignId: id, code: safeErrorCode(err) }, "Failed to duplicate campaign");
     res.status(500).json({ error: "Failed to duplicate campaign", details: "A database error occurred." });
   }
 });
@@ -375,7 +394,7 @@ router.post("/:id/start", async (req, res) => {
     const sentToday = await getSentToday(id);
     res.json(serializeCampaign(row, sentToday));
   } catch (err) {
-    req.log.error({ campaignId: id, err }, "Failed to start campaign");
+    req.log.error({ campaignId: id, code: safeErrorCode(err) }, "Failed to start campaign");
     res.status(500).json({ error: "Failed to start campaign", details: "A database error occurred." });
   }
 });
@@ -386,8 +405,6 @@ router.post("/:id/stop", async (req, res) => {
   if (!id) { res.status(400).json({ error: "Invalid id" }); return; }
   const userId = getUserId(req)!;
 
-  stopCampaignSchedule(id);
-
   try {
     const [row] = await db
       .update(campaignsTable)
@@ -396,10 +413,12 @@ router.post("/:id/stop", async (req, res) => {
       .returning();
 
     if (!row) { res.status(404).json({ error: "Campaign not found" }); return; }
+    // Verify ownership before touching the in-memory task.
+    stopCampaignSchedule(id);
     const sentToday = await getSentToday(id);
     res.json(serializeCampaign(row, sentToday));
   } catch (err) {
-    req.log.error({ campaignId: id, err }, "Failed to stop campaign");
+    req.log.error({ campaignId: id, code: safeErrorCode(err) }, "Failed to stop campaign");
     res.status(500).json({ error: "Failed to stop campaign", details: "A database error occurred." });
   }
 });

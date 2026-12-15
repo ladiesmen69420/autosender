@@ -255,7 +255,7 @@ router.post("/send-messages", async (req, res) => {
     return;
   }
 
-  const { token, channels, message, mentions } = parsed.data;
+  const { token, channels, message } = parsed.data;
   if (rejectWarmupSend(token, res)) return;
   const results: Array<{ channelId: string; success: boolean; error?: string; retryAfterMs?: number }> = [];
   let sent = 0;
@@ -270,9 +270,8 @@ router.post("/send-messages", async (req, res) => {
           headers: discordHeaders(token),
           body: JSON.stringify({
             content: message,
-            allowed_mentions: mentions?.length
-              ? { parse: ["roles", "everyone"], users: mentions }
-              : { parse: ["users", "roles", "everyone"] },
+            // Do not turn submitted text into unsolicited mass notifications.
+            allowed_mentions: { parse: [], replied_user: false },
           }),
         },
       );

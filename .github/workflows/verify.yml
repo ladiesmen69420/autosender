@@ -1,0 +1,25 @@
+name: Verify application
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.28.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: pnpm
+      - name: Offline security regression tests
+        run: pnpm run test:security
+      - name: Clean dependency installation
+        run: pnpm install --frozen-lockfile --prod=false
+      - name: TypeScript and production build
+        run: pnpm run build
