@@ -11,6 +11,16 @@ export const logger = pino({
     "token",
     "*.token",
     "campaign.token",
+    "req.body.token",
+    "req.body.aiToken",
+    "aiToken",
+    "*.aiToken",
+    "access_token",
+    "*.access_token",
+    "err.params",
+    "err.query",
+    "err.cause.params",
+    "err.cause.query",
   ],
   ...(isProduction
     ? {}
